@@ -288,25 +288,36 @@ def init_users(app):
         if os.environ.get('USER_GUEST_NAME') is not None:
             init_user_from_environment(environment_name="USER_GUEST", admin=False)
 
+<<<<<<< GameDock
 def home_after_login(user, next_url):
     """GameDock: an admin who did not ask for a page lands on the Overview, everyone else on the library."""
     if next_url and next_url != '/':
         return next_url
     return '/admin' if user.admin_access else '/'
+=======
+def safe_next(target):
+    """`target` if it is a path on this site, else '/'."""
+    return target if re.match(r'/(?![/\\])[^\x00-\x1f\\]*\Z', target) else '/'
+>>>>>>> Ownfoil (new)
 
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-        next_url = request.args.get('next', '')
+        next_url = safe_next(request.args.get('next', ''))
         if current_user.is_authenticated:
+<<<<<<< GameDock
             return redirect(home_after_login(current_user, next_url))
         return render_template('login.html', title='Login')
+=======
+            return redirect(next_url)
+        return render_template('login.html', title='Login', next_url=next_url)
+>>>>>>> Ownfoil (new)
         
     # login code goes here
     username = request.form.get('user')
     password = request.form.get('password')
     remember = bool(request.form.get('remember'))
-    next_url = request.form.get('next', '')
+    next_url = safe_next(request.form.get('next', ''))
 
     user = User.query.filter_by(user=username).first()
 
@@ -314,13 +325,17 @@ def login():
     # take the user-supplied password, hash it, and compare it to the hashed password in the database
     if not user or not verify_password(user.password, password):
         logger.warning(f'Incorrect login for user {username}')
-        return redirect(url_for('auth.login')) # if the user doesn't exist or password is wrong, reload the page
+        return redirect(url_for('auth.login', next=next_url)) # if the user doesn't exist or password is wrong, reload the page
 
     # if the above check passes, then we know the user has the right credentials
     logger.info(f'Sucessfull login for user {username}')
     login_user(user, remember=remember)
 
+<<<<<<< GameDock
     return redirect(home_after_login(user, next_url))
+=======
+    return redirect(next_url)
+>>>>>>> Ownfoil (new)
 
 @auth_blueprint.route('/profile')
 @login_required
@@ -438,7 +453,6 @@ def signup_post():
 
 
 @auth_blueprint.route('/logout')
-@login_required
 def logout():
     logout_user()
     return redirect('/')
