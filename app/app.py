@@ -5,6 +5,7 @@ from flask_login import LoginManager
 from flask_sock import Sock
 from functools import wraps
 from file_watcher import Watcher
+from library_monitor import LibraryMonitor
 import threading
 import logging
 import sys
@@ -28,15 +29,13 @@ import secrets
 from clients import CyberFoilClient, TinfoilClient, SphairaClient
 
 def init():
-    global watcher
-    global watcher_thread
-    # Create the file watcher and register callbacks BEFORE starting the observer
+    global watcher, monitor
+    # Start the observer synchronously: a path scheduled while it is still starting never gets a live emitter
     logger.info('Initializing File Watcher...')
     watcher = Watcher(on_library_change)
+    # Started empty, so that running out of native watches is raised where the watcher handles it
+    watcher.run()
     watcher.add_file_callback(CONFIG_FILE, on_settings_change)
-    watcher_thread = threading.Thread(target=watcher.run)
-    watcher_thread.daemon = True
-    watcher_thread.start()
 
     # Start UDP discovery for clients on the LAN
     discovery.reconcile()
@@ -48,6 +47,9 @@ def init():
     # init libraries
     library_paths = get_library_paths()
     init_libraries(app, watcher, library_paths)
+    monitor = LibraryMonitor(app, watcher)
+    monitor.check()
+    monitor.start()
 
     # Enqueue initial titledb update (re-enqueues itself on completion)
     with app.app_context():
@@ -58,7 +60,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 ## Global variables
 watcher = None
-watcher_thread = None
+monitor = None
 pool = None  # Set by entrypoint after WorkerPool is created
 
 # Configure logging
@@ -104,6 +106,17 @@ def on_settings_change():
         # which holds the observer lock that schedule/unschedule also need.
         threading.Thread(target=watcher.reconcile, daemon=True).start()
 
+def library_went_away(path):
+    """Whether a deletion under path is really its library going away, flagging it if so."""
+    library = unavailable_library_at(path)
+    if library is None:
+        return False
+    mark_library_unavailable(library)
+    if monitor is not None:
+        # Detaching the watch joins its observer, whose dispatch thread this runs on
+        monitor.wake()
+    return True
+
 def on_library_change(events):
     """Enqueue individual tasks per file event, skipping ignored events."""
     with app.app_context():
@@ -113,12 +126,14 @@ def on_library_change(events):
                 # the temp mark: a converted source carries both, and a mark left unpopped leaks.
                 if pop_ignored_event(src_path=event.src_path, dest_path=''):
                     continue
-                # Also check if this delete is part of a move (dest_path != '')
-                if pop_ignored_event(src_path=event.src_path):
+                if pop_ignored_move(event.src_path):
                     continue
                 # A path a task is writing is not a library file - unless it is a committed row,
                 # in which case the file really is gone and has to leave the library.
                 if is_temp_file(event.src_path) and not file_exists_in_db(event.src_path):
+                    continue
+                # Probed now as well as in the task, which may only run once the share is back.
+                if library_went_away(event.src_path):
                     continue
                 tasks_mod.enqueue_task('handle_file_deleted', {
                     'filepath': event.src_path,
@@ -147,8 +162,22 @@ def on_library_change(events):
                     'library_path': event.directory,
                     'filepath': event.src_path,
                 })
+            elif event.type == 'resynced':
+                if pop_ignored_event(dest_path=event.src_path) or tasks_mod.is_file_current(event.src_path):
+                    continue
+                tasks_mod.enqueue_task('handle_file_added', {
+                    'library_path': event.directory,
+                    'filepath': event.src_path,
+                })
+            elif event.type == 'events_lost':
+                # The watcher resyncs the files on disk, this covers the deletions it missed. Scheduled, so
+                # that a loss during a pass gets another one.
+                tasks_mod.enqueue_task('remove_missing_files',
+                                       run_after=datetime.datetime.utcnow() + tasks_mod.MAINTENANCE_THROTTLE)
             elif event.type == 'dir_deleted':
                 # A folder was moved out/removed; its files are gone, delete them by path prefix.
+                if library_went_away(event.src_path):
+                    continue
                 tasks_mod.enqueue_task('handle_dir_deleted', {'dirpath': event.src_path})
 
 def load_secret_key(path=SECRET_KEY_FILE):
@@ -574,6 +603,7 @@ def library_paths_api():
         }
     elif request.method == 'GET':
         resp = {'success': True, 'errors': [], 'paths': get_library_paths(),
+                'unavailable': [lib.path for lib in get_libraries() if lib.unavailable_since],
                 'watcher': get_watcher_config()}
     elif request.method == 'DELETE':
         data = request.json
@@ -599,7 +629,8 @@ def set_library_watcher_settings_api():
 @access_required('admin')
 def set_library_management_settings_api():
     data = request.json
-    set_library_management_settings(data)
+    if set_library_management_settings(data):
+        reset_files_organized()
     tasks_mod.enqueue_task('process_library')
     resp = {
         'success': True,

@@ -90,19 +90,13 @@ def _title_cols(driver: str, sel: "Selection") -> str:
         cols.append("ot.complete AS complete")
     return ", ".join(cols)
 
-_FILE_COLS = """
-f.id AS id, f.library_id AS library_id, f.filepath AS filepath,
-f.folder AS folder, f.filename AS filename, f.extension AS extension,
-f.size AS size, f.compressed AS compressed, f.multicontent AS multicontent,
-f.nb_content AS nb_content, f.download_count AS download_count,
-f.identified AS identified, f.identification_type AS identification_type,
-f.identification_error AS identification_error,
-f.identification_attempts AS identification_attempts,
-f.organized AS organized, f.signature_valid AS signature_valid,
-f.hash_valid AS hash_valid, f.hash_modified AS hash_modified,
-f.verification_error AS verification_error,
-f.verified_at AS verified_at, f.mtime AS mtime, f.added_at AS added_at
-"""
+_FILE_FIELDS = (
+    'id', 'library_id', 'filepath', 'folder', 'filename', 'extension', 'size', 'compressed',
+    'multicontent', 'nb_content', 'download_count', 'identified', 'identification_type',
+    'identification_error', 'identification_attempts', 'organized', 'signature_valid',
+    'hash_valid', 'hash_modified', 'verification_error', 'verified_at', 'mtime', 'added_at',
+)
+_FILE_COLS = ", ".join(f"f.{c} AS {c}" for c in _FILE_FIELDS)
 
 # `titledb.titles` already holds one row per id, merged across the metadata sources by
 # titledb.store, so this join needs no dedup predicate. `td.source` is the
@@ -207,31 +201,37 @@ def _build_title(row, *, with_apps: bool, with_files: bool) -> Title:
     )
 
 
-def _build_file(row, *, include_filepath: bool) -> File:
+def _build_file(row) -> File:
+    # _FILE_COLS is selected last, so its values are the row's tail, in _FILE_FIELDS order.
+    (id_, library_id, filepath, folder, filename, extension, size, compressed,
+     multicontent, nb_content, download_count, identified, identification_type,
+     identification_error, identification_attempts, organized, signature_valid,
+     hash_valid, hash_modified, verification_error, verified_at, mtime,
+     added_at) = row[-len(_FILE_FIELDS):]
     return File(
-        id=strawberry.ID(str(row.id)),
-        library_id=row.library_id,
-        filepath=row.filepath if include_filepath else None,
-        folder=row.folder,
-        filename=row.filename,
-        extension=row.extension,
-        size=row.size,
-        compressed=bool(row.compressed),
-        multicontent=bool(row.multicontent),
-        nb_content=row.nb_content or 0,
-        download_count=row.download_count or 0,
-        identified=bool(row.identified),
-        identification_type=row.identification_type,
-        identification_error=row.identification_error,
-        identification_attempts=row.identification_attempts or 0,
-        organized=bool(row.organized),
-        signature_valid=None if row.signature_valid is None else bool(row.signature_valid),
-        hash_valid=None if row.hash_valid is None else bool(row.hash_valid),
-        hash_modified=None if row.hash_modified is None else bool(row.hash_modified),
-        verification_error=row.verification_error,
-        verified_at=_iso(row.verified_at),
-        mtime=row.mtime,
-        added_at=_iso(row.added_at),
+        id=strawberry.ID(str(id_)),
+        library_id=library_id,
+        filepath=filepath,
+        folder=folder,
+        filename=filename,
+        extension=extension,
+        size=size,
+        compressed=bool(compressed),
+        multicontent=bool(multicontent),
+        nb_content=nb_content or 0,
+        download_count=download_count or 0,
+        identified=bool(identified),
+        identification_type=identification_type,
+        identification_error=identification_error,
+        identification_attempts=identification_attempts or 0,
+        organized=bool(organized),
+        signature_valid=None if signature_valid is None else bool(signature_valid),
+        hash_valid=None if hash_valid is None else bool(hash_valid),
+        hash_modified=None if hash_modified is None else bool(hash_modified),
+        verification_error=verification_error,
+        verified_at=_iso(verified_at),
+        mtime=mtime,
+        added_at=_iso(added_at),
     )
 
 
@@ -331,8 +331,9 @@ def _hydrate_app_download(app_pks: List[int], apps_by_pk: Dict[int, App]) -> Non
            f.multicontent AS multicontent, f.compressed AS compressed,
            f.added_at AS added_at, f.signature_valid AS signature_valid,
            f.hash_valid AS hash_valid, f.hash_modified AS hash_modified,
-           f.identification_type AS identification_type, f.organized AS organized
-    FROM app_files af JOIN files f ON f.id = af.file_id
+           f.identification_type AS identification_type, f.organized AS organized,
+           l.unavailable_since IS NULL AS available
+    FROM app_files af JOIN files f ON f.id = af.file_id JOIN libraries l ON l.id = f.library_id
     WHERE af.app_id IN ({placeholders})
     """
     by_app: Dict[int, list] = {}
@@ -345,7 +346,9 @@ def _hydrate_app_download(app_pks: List[int], apps_by_pk: Dict[int, App]) -> Non
             continue
         # Newest file, so an app is recent while any copy of it is.
         app.added_at = max((r.added_at for r in rows if r.added_at), default=None)
-        picked = best_file(rows, prefer_multicontent)
+        picked = best_file([r for r in rows if r.available], prefer_multicontent)
+        if picked is None:
+            continue
         app.download_token_loaded = picked.download_token
         app.download_size_loaded = picked.size
         app.download_extension_loaded = picked.extension
@@ -369,7 +372,7 @@ def _hydrate_app_files(
         app = apps_by_pk.get(int(r.pk))
         if app is None:
             continue
-        f = _build_file(r, include_filepath=True)
+        f = _build_file(r)
         f.apps_loaded = [] if with_apps else None
         f.contents_loaded = []
         app.files_loaded.append(f)
@@ -1089,7 +1092,7 @@ def resolve_files(*, filter: Optional[FileFilter], page: int, page_size: int,
     items: List[File] = []
     files_by_pk: Dict[int, File] = {}
     for r in rows:
-        f = _build_file(r, include_filepath=True)
+        f = _build_file(r)
         f.apps_loaded = [] if want_apps else None
         items.append(f)
         if want_apps:
@@ -1111,13 +1114,18 @@ def resolve_files(*, filter: Optional[FileFilter], page: int, page_size: int,
 
 # ------------- libraries, tasks, stats -------------
 
+def _load_libraries() -> List[Library]:
+    rows = db.session.execute(text(
+        "SELECT id, path, last_scan, unavailable_since FROM libraries ORDER BY id")).all()
+    return [Library(id=strawberry.ID(str(r.id)), path=r.path, last_scan=_iso(r.last_scan),
+                    unavailable_since=_iso(r.unavailable_since))
+            for r in rows]
+
+
 def _hydrate_file_libraries(files: List[File]) -> None:
     """Attach each file's library root. The table holds a handful of rows, so read it
     whole rather than building an IN list."""
-    by_id = {int(r.id): Library(id=strawberry.ID(str(r.id)), path=r.path,
-                                last_scan=_iso(r.last_scan))
-             for r in db.session.execute(text(
-                 "SELECT id, path, last_scan FROM libraries")).all()}
+    by_id = {int(lib.id): lib for lib in _load_libraries()}
     for f in files:
         f.library_loaded = by_id.get(f.library_id)
 
@@ -1125,11 +1133,7 @@ def _hydrate_file_libraries(files: List[File]) -> None:
 def resolve_libraries(*, ctx: GraphQLContext, info) -> List[Library]:
     if not ctx.can_admin:
         return []
-    rows = db.session.execute(text(
-        "SELECT id, path, last_scan FROM libraries ORDER BY id")).all()
-    return [Library(id=strawberry.ID(str(r.id)), path=r.path,
-                    last_scan=_iso(r.last_scan))
-            for r in rows]
+    return _load_libraries()
 
 
 _TASK_COLS = """

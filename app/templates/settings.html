@@ -433,6 +433,7 @@
                     </div>
                 </div>
 
+<<<<<<< GameDock
                 <!-- ===================== AUTOMATIC MAINTENANCE ===================== -->
                 <div class="tab-pane fade" id="pane-maintenance" role="tabpanel" aria-labelledby="tab-maintenance" tabindex="0">
                     <p class="gd-page-lead">What GameDock does by itself with the files once they join the library.</p>
@@ -457,6 +458,16 @@
                                     <label class="form-check-label" for="verificationDepthSignature">Quick: only Nintendo's signature</label>
                                 </div>
                             </div>
+=======
+                <h5 class="pb-3 pt-2">Templates</h5>
+                <p>The final computed paths will be relative to the root path of the library, the file extension is added automatically.
+                    Changing a template or the Windows compatible setting moves every file already in the library to its new path.</p>
+                <div class="row">
+                    <div class="col-7">
+                        <div class="mb-3">
+                            <label for="baseTemplateInput" class="form-label">Base template:</label>
+                            <input type="text" class="form-control form-control-code" id="baseTemplateInput">
+>>>>>>> Ownfoil (new)
                         </div>
                         <div class="alert alert-warning d-none mt-2" id="verificationKeysAlert" role="alert">Verification is disabled: no valid console keys are loaded.</div>
                         <div class="gd-setting">
@@ -972,8 +983,10 @@
                     // inline handler, makes the browser eat backslashes in Windows paths (issue #297).
                     const scanBtn = $('<button type="button" class="btn btn-outline-info btn-sm scanBtn"><i class="bi bi-arrow-clockwise"></i></button>').attr('data-bs-path', path);
                     const deleteBtn = $('<button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#deletePathModal"><i class="bi bi-x-circle"></i></button>').attr('data-bs-path', path);
+                    const badge = result.unavailable.includes(path)
+                        ? $('<span class="badge text-bg-warning ms-2" title="Missing or empty. Its files are kept until it is back.">Unavailable</span>') : '';
                     $('#pathsTable tbody').append(
-                        $('<tr>').append($('<td>').text(path), $('<td>').append(scanBtn, ' ', deleteBtn)));
+                        $('<tr>').append($('<td>').text(path).append(badge), $('<td>').append(scanBtn, ' ', deleteBtn)));
                 })
             }
             const watcher = result.watcher || { enabled: true, polling_interval: 60 };
