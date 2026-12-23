@@ -288,10 +288,6 @@ def init_users(app):
         if os.environ.get('USER_GUEST_NAME') is not None:
             init_user_from_environment(environment_name="USER_GUEST", admin=False)
 
-def safe_next(target):
-    """Follow only paths on this instance: '/page', never a full URL or '//host'. Anything else is dropped."""
-    return target if re.match(r'/(?![/\\])[^\x00-\x1f\\]*\Z', target or '') else ''
-
 def home_after_login(user, next_url):
     """GameDock: an admin who did not ask for a page lands on the Overview, everyone else on the library."""
     if next_url and next_url != '/':
@@ -301,7 +297,7 @@ def home_after_login(user, next_url):
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-        next_url = safe_next(request.args.get('next', ''))
+        next_url = request.args.get('next', '')
         if current_user.is_authenticated:
             return redirect(home_after_login(current_user, next_url))
         return render_template('login.html', title='Login')
@@ -310,7 +306,7 @@ def login():
     username = request.form.get('user')
     password = request.form.get('password')
     remember = bool(request.form.get('remember'))
-    next_url = safe_next(request.form.get('next', ''))
+    next_url = request.form.get('next', '')
 
     user = User.query.filter_by(user=username).first()
 
